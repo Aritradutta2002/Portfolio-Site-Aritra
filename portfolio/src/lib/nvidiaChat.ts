@@ -1,26 +1,20 @@
 /**
  * NVIDIA chat-completions client (OpenAI-compatible).
- *
- * Talks to NVIDIA's hosted inference endpoint. Kept isolated from the route
- * handler so the request/response shape can be unit-tested in isolation and
- * the model can be swapped from a single place (or via NVIDIA_CHAT_MODEL).
+ * Preserved as a dedicated helper while sharing the 1st-person system prompt
+ * and model configuration with llmProviders.ts.
  */
 
-import { SYSTEM_PROMPT } from "./portfolioContext";
+import { buildSystemPrompt, type ChatMessage } from "./knowledgeBase";
+import { MAX_HISTORY_TURNS, trimHistory } from "./llmProviders";
 
 export const NVIDIA_CHAT_URL =
   "https://integrate.api.nvidia.com/v1/chat/completions";
 
 /** Default model. Override with NVIDIA_CHAT_MODEL for your key's entitlements. */
-export const DEFAULT_NVIDIA_MODEL = "nvidia/llama-3.1-nemotron-70b-instruct";
+export const DEFAULT_NVIDIA_MODEL = "meta/llama-3.3-70b-instruct";
 
-/** Cap how much history we forward to bound latency and token cost. */
-export const MAX_HISTORY_TURNS = 10;
-
-export interface ChatMessage {
-  role: "user" | "assistant";
-  content: string;
-}
+export { MAX_HISTORY_TURNS, trimHistory };
+export type { ChatMessage };
 
 export class NvidiaChatError extends Error {
   status?: number;
@@ -31,24 +25,8 @@ export class NvidiaChatError extends Error {
   }
 }
 
-/** Trim history to the most recent turns, keeping role/content only. */
-export function trimHistory(
-  messages: ChatMessage[],
-  max: number = MAX_HISTORY_TURNS
-): ChatMessage[] {
-  return messages
-    .filter((m) => m && (m.role === "user" || m.role === "assistant") && m.content)
-    .slice(-max)
-    .map((m) => ({ role: m.role, content: m.content }));
-}
-
 /**
- * Call NVIDIA with the portfolio system prompt prepended to the history.
- * Returns the assistant reply text, or throws NvidiaChatError on failure.
- *
- * @param messages conversation history (user/assistant turns)
- * @param apiKey   NVIDIA API key (injected so this stays env-agnostic/testable)
- * @param model    model id (defaults to env override or DEFAULT_NVIDIA_MODEL)
+ * Call NVIDIA with the 1st-person portfolio system prompt prepended to history.
  */
 export async function callNvidiaChat(
   messages: ChatMessage[],
@@ -62,12 +40,12 @@ export async function callNvidiaChat(
   const payload = {
     model,
     messages: [
-      { role: "system", content: SYSTEM_PROMPT },
+      { role: "system", content: buildSystemPrompt() },
       ...trimHistory(messages),
     ],
-    temperature: 0.3,
-    top_p: 0.85,
-    max_tokens: 350,
+    temperature: 0.35,
+    top_p: 0.88,
+    max_tokens: 450,
     stream: false,
   };
 
@@ -95,16 +73,7 @@ export async function callNvidiaChat(
   }
 
   if (!res.ok) {
-    let detail = "";
-    try {
-      detail = await res.text();
-    } catch {
-      /* ignore body read failure */
-    }
-    throw new NvidiaChatError(
-      `NVIDIA API returned ${res.status}${detail ? `: ${detail}` : ""}`,
-      res.status
-    );
+    throw new NvidiaChatError(`NVIDIA API returned HTTP ${res.status}`, res.status);
   }
 
   const data = await res.json();
@@ -114,5 +83,7 @@ export async function callNvidiaChat(
     throw new NvidiaChatError("NVIDIA API returned an empty reply");
   }
 
-  return reply.trim();
+  return reply
+    .replace(/<!--\s*FOLLOWUPS:\s*\[[\s\S]*?\]\s*-->/gi, "")
+    .trim();
 }

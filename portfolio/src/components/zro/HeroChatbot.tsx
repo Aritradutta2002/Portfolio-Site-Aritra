@@ -14,17 +14,27 @@ import {
   Sparkles,
   Send,
   ArrowUp,
+  ArrowUpRight,
   Check,
   Copy,
+  Download,
+  Mail,
   RotateCcw,
+  Square,
   User,
 } from "lucide-react";
+import type { QuickAction } from "@/lib/knowledgeBase";
+import { scrollToTarget } from "@/lib/scrollBridge";
 
 interface Message {
   id: string;
   role: "user" | "assistant";
   content: string;
   isStreaming?: boolean;
+  followups?: string[];
+  actions?: QuickAction[];
+  providerLabel?: string;
+  mode?: "live" | "contextual-local";
 }
 
 interface CategoryCard {
@@ -42,100 +52,67 @@ const CATEGORIES: CategoryCard[] = [
     label: "Experience",
     hint: "TCS",
     icon: Briefcase,
-    accent: "#d4af37", // Warm champagne gold
-    query: "Tell me about your experience at TCS, enterprise Java modernization, and Azure migrations.",
+    accent: "#d4af37",
+    query:
+      "Tell me about your experience at TCS, Element Fleet, Ultimatix, and your 20×–30× API speedups.",
   },
   {
     id: "projects",
     label: "Projects",
     hint: "AlgoGuru",
     icon: Sparkles,
-    accent: "#2dd4bf", // Teal
-    query: "What are your top projects, especially AlgoGuru, and what full-stack and AI architecture did you build?",
+    accent: "#2dd4bf",
+    query:
+      "Tell me about AlgoGuru, Guru Bot, and the other engineering systems you've built.",
   },
   {
     id: "skills",
     label: "Stack",
     hint: "Java 21",
     icon: Layers,
-    accent: "#a78bfa", // Violet
-    query: "What is your core tech stack across Java 21, Spring Boot, cloud platforms, and modern frontend?",
+    accent: "#a78bfa",
+    query:
+      "What is your core tech stack across Java 21, Spring Boot, Azure, React, and LangChain?",
   },
   {
     id: "dsa",
     label: "LeetCode",
     hint: "700+",
     icon: Zap,
-    accent: "#f59e0b", // Amber
-    query: "Tell me about your competitive programming achievements, LeetCode contest rating, and DSA practice.",
+    accent: "#f59e0b",
+    query:
+      "Tell me about your competitive programming track, LeetCode 1672 rating, and DSA practice.",
   },
   {
     id: "contact",
     label: "Contact",
     hint: "Hire Me",
     icon: Send,
-    accent: "#38bdf8", // Sky blue
-    query: "How can I contact Aritra, download his resume, or schedule an interview?",
+    accent: "#38bdf8",
+    query:
+      "How can I contact you, download your résumé, or schedule an interview?",
   },
 ];
 
 const ROTATING_PROMPTS = [
-  "Ask about Aritra's 20× API optimization at TCS…",
-  "Ask about his Java 21 & Azure cloud microservices…",
-  "Ask about AlgoGuru, his live full-stack AI platform…",
-  "Ask about his 700+ LeetCode DSA problem-solving track…",
-  "Ask how to get in touch or schedule an interview…",
+  "Ask me about my 20×–30× API optimizations at TCS…",
+  "Ask me about migrating Java 8 to Java 21 & Azure PaaS…",
+  "Ask me about AlgoGuru, my live full-stack RAG platform…",
+  "Ask me about my 700+ LeetCode & CodeChef DSA track…",
+  "Ask me how to schedule an interview or download my résumé…",
 ];
-
-const CONTEXT_FOLLOWUPS: { match: RegExp; pills: string[] }[] = [
-  {
-    match: /experience|tcs|work|role/i,
-    pills: [
-      "How did you achieve the 20× API speedup?",
-      "Tell me about the AlgoGuru flagship project",
-      "Download Résumé PDF",
-    ],
-  },
-  {
-    match: /project|algoguru|rag|ai/i,
-    pills: [
-      "How does the AlgoGuru RAG AI Tutor work?",
-      "What is your enterprise experience at TCS?",
-      "Visit algoguru.online",
-    ],
-  },
-  {
-    match: /skill|stack|tech|java/i,
-    pills: [
-      "Tell me about your Java 21 & Azure projects",
-      "What is your LeetCode contest rating?",
-      "How can we get in touch?",
-    ],
-  },
-  {
-    match: /leetcode|dsa|contest|problem/i,
-    pills: [
-      "Tell me about your TCS role",
-      "What is your core tech stack?",
-      "How to contact Aritra",
-    ],
-  },
-];
-
-function getFollowups(lastUserQuery: string): string[] {
-  for (const item of CONTEXT_FOLLOWUPS) {
-    if (item.match.test(lastUserQuery)) {
-      return item.pills;
-    }
-  }
-  return [
-    "Tell me about TCS experience",
-    "What are your flagship projects?",
-    "How to get in touch?",
-  ];
-}
 
 const MAX_HISTORY = 10;
+const DEFAULT_DAILY_LIMIT = 20;
+const SESSION_STORAGE_KEY = "zro_chat_thread_v1";
+const TRACKED_SECTIONS = [
+  "about",
+  "experience",
+  "projects",
+  "skills",
+  "education",
+  "contact",
+];
 
 /* ─── safe markdown rendering ───────────────────────────────────────────── */
 
@@ -150,7 +127,13 @@ function toPlainText(text: string): string {
     .trim();
 }
 
-function FormattedMessage({ text }: { text: string }) {
+function FormattedMessage({
+  text,
+  onNavigateHash,
+}: {
+  text: string;
+  onNavigateHash?: (hash: string) => void;
+}) {
   const lines = text.split("\n");
 
   const renderInline = (str: string) => {
@@ -166,14 +149,22 @@ function FormattedMessage({ text }: { text: string }) {
 
       if (match[2] && match[3]) {
         const href = safeHref(match[3]);
+        const isHash = Boolean(href?.startsWith("#"));
+        const isHttp = Boolean(href?.startsWith("http"));
         parts.push(
           href ? (
             <a
               key={match.index}
               href={href}
-              target={href.startsWith("http") ? "_blank" : undefined}
-              rel="noopener noreferrer"
-              className="font-medium text-amber-400 underline decoration-amber-400/50 underline-offset-2 transition-colors hover:decoration-amber-300"
+              target={isHttp ? "_blank" : undefined}
+              rel={isHttp ? "noopener noreferrer" : undefined}
+              onClick={(e) => {
+                if (href && isHash && onNavigateHash) {
+                  e.preventDefault();
+                  onNavigateHash(href);
+                }
+              }}
+              className="font-medium text-amber-500 dark:text-amber-400 underline decoration-amber-500/50 underline-offset-2 transition-colors hover:decoration-amber-400"
             >
               {match[2]}
             </a>
@@ -191,7 +182,7 @@ function FormattedMessage({ text }: { text: string }) {
         parts.push(
           <code
             key={match.index}
-            className="rounded border border-amber-500/20 bg-amber-500/10 px-1 py-0.5 font-mono text-[0.8em] text-amber-300"
+            className="rounded border border-amber-500/20 bg-amber-500/10 px-1 py-0.5 font-mono text-[0.8em] text-amber-600 dark:text-amber-300"
           >
             {match[5]}
           </code>
@@ -230,7 +221,7 @@ function FormattedMessage({ text }: { text: string }) {
           if (numMatch) {
             return (
               <div key={i} className="flex items-start gap-2.5 pl-1">
-                <span className="font-mono text-[0.8rem] font-semibold text-amber-400">
+                <span className="font-mono text-[0.8rem] font-semibold text-amber-500 dark:text-amber-400">
                   {numMatch[1]}.
                 </span>
                 <span>{renderInline(numMatch[2])}</span>
@@ -246,30 +237,41 @@ function FormattedMessage({ text }: { text: string }) {
 
 /* ─── message bubble ────────────────────────────────────────────────────── */
 
+function ActionIcon({ kind }: { kind: QuickAction["kind"] }) {
+  switch (kind) {
+    case "download":
+      return <Download className="h-2.5 w-2.5" aria-hidden="true" />;
+    case "mailto":
+      return <Mail className="h-2.5 w-2.5" aria-hidden="true" />;
+    default:
+      return <ArrowUpRight className="h-2.5 w-2.5" aria-hidden="true" />;
+  }
+}
+
 function MessageBubble({
   message,
   onCopy,
   isCopied,
   onFollowup,
-  followups,
+  onNavigateHash,
   isLastAssistant,
 }: {
   message: Message;
   onCopy?: (text: string) => void;
   isCopied?: boolean;
   onFollowup?: (q: string) => void;
-  followups?: string[];
+  onNavigateHash?: (hash: string) => void;
   isLastAssistant?: boolean;
 }) {
   const isUser = message.role === "user";
 
   return (
-    <div
-      className="zro-ask-row"
-      data-role={message.role}
-      role="listitem"
-    >
-      <span className="zro-ask-avatar" data-role={message.role} aria-hidden="true">
+    <div className="zro-ask-row" data-role={message.role} role="listitem">
+      <span
+        className="zro-ask-avatar"
+        data-role={message.role}
+        aria-hidden="true"
+      >
         {isUser ? (
           <User className="h-3.5 w-3.5" />
         ) : (
@@ -283,13 +285,31 @@ function MessageBubble({
           </p>
         ) : (
           <>
-            <FormattedMessage text={message.content} />
-            {message.isStreaming && <span className="zro-ask-caret" aria-hidden="true" />}
+            {message.content ? (
+              <FormattedMessage
+                text={message.content}
+                onNavigateHash={onNavigateHash}
+              />
+            ) : (
+              <div
+                className="flex items-center gap-1.5 py-0.5"
+                aria-label="Thinking"
+              >
+                <span className="zro-ask-dot" />
+                <span className="zro-ask-dot [animation-delay:-0.15s]" />
+                <span className="zro-ask-dot [animation-delay:-0.3s]" />
+              </div>
+            )}
+
+            {message.isStreaming && message.content && (
+              <span className="zro-ask-caret" aria-hidden="true" />
+            )}
 
             {!message.isStreaming && message.content && (
               <div className="zro-ask-msg-footer">
                 <span className="font-mono text-[0.625rem] uppercase tracking-wider text-zro-faint">
-                  Verified Fact Grounded
+                  On Aritra&apos;s Behalf ·{" "}
+                  {message.providerLabel || "Live Context"}
                 </span>
                 {onCopy && (
                   <button
@@ -314,21 +334,62 @@ function MessageBubble({
               </div>
             )}
 
-            {!message.isStreaming && isLastAssistant && followups && followups.length > 0 && (
-              <div className="zro-ask-followups" role="group" aria-label="Suggested follow-up questions">
-                {followups.map((pill, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => onFollowup?.(pill)}
-                    className="zro-ask-followup-pill"
-                  >
-                    <Sparkles className="h-2.5 w-2.5 text-amber-400" />
-                    <span>{pill}</span>
-                  </button>
-                ))}
-              </div>
-            )}
+            {!message.isStreaming &&
+              isLastAssistant &&
+              message.actions &&
+              message.actions.length > 0 && (
+                <div
+                  className="zro-ask-actions"
+                  role="group"
+                  aria-label="Related portfolio links"
+                >
+                  {message.actions.map((action) => {
+                    const isHash = action.kind === "scroll";
+                    const isExternal = action.kind === "external";
+                    return (
+                      <a
+                        key={`${action.label}-${action.href}`}
+                        href={action.href}
+                        target={isExternal || action.kind === "download" ? "_blank" : undefined}
+                        rel={isExternal || action.kind === "download" ? "noopener noreferrer" : undefined}
+                        onClick={(e) => {
+                          if (isHash && onNavigateHash) {
+                            e.preventDefault();
+                            onNavigateHash(action.href);
+                          }
+                        }}
+                        className="zro-ask-action-chip"
+                      >
+                        <ActionIcon kind={action.kind} />
+                        <span>{action.label}</span>
+                      </a>
+                    );
+                  })}
+                </div>
+              )}
+
+            {!message.isStreaming &&
+              isLastAssistant &&
+              message.followups &&
+              message.followups.length > 0 && (
+                <div
+                  className="zro-ask-followups"
+                  role="group"
+                  aria-label="Suggested follow-up questions"
+                >
+                  {message.followups.map((pill, idx) => (
+                    <button
+                      key={`${idx}-${pill}`}
+                      type="button"
+                      onClick={() => onFollowup?.(pill)}
+                      className="zro-ask-followup-pill"
+                    >
+                      <Sparkles className="h-2.5 w-2.5 shrink-0 text-amber-400" />
+                      <span>{pill}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
           </>
         )}
       </div>
@@ -336,49 +397,191 @@ function MessageBubble({
   );
 }
 
+/* ─── SSE parser helper ─────────────────────────────────────────────────── */
+
+async function readSseStream(
+  body: ReadableStream<Uint8Array>,
+  handlers: {
+    onMeta?: (data: {
+      provider?: string;
+      providerLabel?: string;
+      mode?: "live" | "contextual-local";
+      remaining?: number;
+      limit?: number;
+    }) => void;
+    onDelta?: (text: string) => void;
+    onFollowups?: (data: {
+      followups?: string[];
+      actions?: QuickAction[];
+    }) => void;
+    onDone?: (fullText: string) => void;
+    onError?: (message: string) => void;
+  }
+) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  const dispatchBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = "message";
+    const dataParts: string[] = [];
+
+    for (const line of lines) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataParts.push(line.slice(5).trim());
+      }
+    }
+
+    if (!dataParts.length) return;
+    const rawJson = dataParts.join("\n");
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (eventName === "meta") handlers.onMeta?.(parsed);
+      else if (eventName === "delta" && typeof parsed?.text === "string") {
+        handlers.onDelta?.(parsed.text);
+      } else if (eventName === "followups") {
+        handlers.onFollowups?.(parsed);
+      } else if (eventName === "done") {
+        handlers.onDone?.(typeof parsed?.fullText === "string" ? parsed.fullText : "");
+      } else if (eventName === "error") {
+        handlers.onError?.(
+          typeof parsed?.message === "string" ? parsed.message : "Stream error"
+        );
+      }
+    } catch {
+      /* ignore malformed SSE frames */
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? "";
+      for (const frame of frames) {
+        if (frame.trim()) dispatchBlock(frame);
+      }
+    }
+
+    if (buffer.trim()) {
+      dispatchBlock(buffer);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 /* ─── main component ────────────────────────────────────────────────────── */
 
 export function HeroChatbot() {
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [streaming, setStreaming] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [remainingQueries, setRemainingQueries] = useState<number | null>(null);
+  const [remainingQueries, setRemainingQueries] = useState<number>(
+    DEFAULT_DAILY_LIMIT
+  );
+  const [dailyLimit, setDailyLimit] = useState<number>(DEFAULT_DAILY_LIMIT);
+  const [liveProviderLabel, setLiveProviderLabel] =
+    useState<string>("Real-Time Context");
+  const [activeSection, setActiveSection] = useState<string>("hero");
 
-  // Synchronize daily quota from localStorage on client mount
-  useEffect(() => {
-    try {
-      const today = new Date().toISOString().slice(0, 10);
-      const stored = localStorage.getItem("zro_chat_quota");
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (parsed.date === today && typeof parsed.remaining === "number") {
-          setRemainingQueries(parsed.remaining);
-          return;
-        }
-      }
-      setRemainingQueries(10);
-    } catch {
-      setRemainingQueries(10);
-    }
-  }, []);
-
-  // Rotating placeholder state
   const [promptIndex, setPromptIndex] = useState(0);
   const [isFading, setIsFading] = useState(false);
 
   const threadRef = useRef<HTMLDivElement>(null);
-  const typewriterRef = useRef<number>(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
   const messagesRef = useRef<Message[]>([]);
 
   messagesRef.current = messages;
 
-  useEffect(() => () => window.clearInterval(typewriterRef.current), []);
+  // Hydrate conversation thread from sessionStorage and live quota from GET /api/chat
+  useEffect(() => {
+    try {
+      const savedThread = sessionStorage.getItem(SESSION_STORAGE_KEY);
+      if (savedThread) {
+        const parsed = JSON.parse(savedThread) as Message[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setMessages(parsed.map((m) => ({ ...m, isStreaming: false })));
+        }
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+
+    let cancelled = false;
+    fetch("/api/chat", { method: "GET" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        if (typeof data.limit === "number") setDailyLimit(data.limit);
+        if (typeof data.remaining === "number") {
+          setRemainingQueries(data.remaining);
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist completed messages in sessionStorage
+  useEffect(() => {
+    try {
+      const completed = messages.filter((m) => !m.isStreaming);
+      if (completed.length > 0) {
+        sessionStorage.setItem(
+          SESSION_STORAGE_KEY,
+          JSON.stringify(completed.slice(-MAX_HISTORY))
+        );
+      } else {
+        sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+  }, [messages]);
+
+  // Track visible page section for real-time page context
+  useEffect(() => {
+    const els = TRACKED_SECTIONS.map((id) =>
+      document.getElementById(id)
+    ).filter((el): el is HTMLElement => el !== null);
+    if (!els.length) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setActiveSection(entry.target.id);
+          }
+        }
+      },
+      { rootMargin: "-35% 0px -50% 0px", threshold: 0 }
+    );
+
+    els.forEach((el) => observer.observe(el));
+    return () => observer.disconnect();
+  }, []);
+
+  // Abort active stream on unmount
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   const hasConversation = messages.length > 0;
 
-  // Rotate prompt index every 4s when idle
+  // Rotate prompt index every 3.8s when idle
   useEffect(() => {
     if (hasConversation || input.trim()) return;
 
@@ -393,150 +596,280 @@ export function HeroChatbot() {
     return () => window.clearInterval(interval);
   }, [hasConversation, input]);
 
-  // Auto-scroll the thread to the newest content.
+  // Auto-scroll thread during streaming
   useEffect(() => {
     if (threadRef.current) {
       threadRef.current.scrollTop = threadRef.current.scrollHeight;
     }
-  }, [messages, loading]);
+  }, [messages, streaming]);
 
-  const streamAssistantReply = useCallback((reply: string, id: string) => {
-    window.clearInterval(typewriterRef.current);
-    const prefersReduced =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-
-    if (prefersReduced) {
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === id ? { ...m, content: reply, isStreaming: false } : m
-        )
-      );
-      setAnnouncement(toPlainText(reply));
-      return;
+  const handleNavigateHash = useCallback((href: string) => {
+    if (!href.startsWith("#")) return;
+    const id = decodeURIComponent(href.slice(1));
+    const target = document.getElementById(id);
+    if (target) {
+      scrollToTarget(target);
+      history.pushState(null, "", href);
     }
+  }, []);
 
-    let currentLen = 0;
-    const step = Math.max(4, Math.ceil(reply.length / 40));
-    typewriterRef.current = window.setInterval(() => {
-      currentLen += step;
-      const done = currentLen >= reply.length;
-      const slice = done ? reply : reply.substring(0, currentLen);
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === id ? { ...m, content: slice, isStreaming: !done } : m
-        )
-      );
-      if (done) {
-        window.clearInterval(typewriterRef.current);
-        setAnnouncement(toPlainText(reply));
-      }
-    }, 16);
+  const handleStop = useCallback(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setStreaming(false);
+    setMessages((prev) =>
+      prev.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m))
+    );
   }, []);
 
   const handleQuery = useCallback(
     async (queryText: string) => {
       const textToSend = queryText.trim();
-      if (!textToSend || loading) return;
-
-      // Handle direct document shortcuts
-      if (textToSend.toLowerCase().includes("download résumé") || textToSend.toLowerCase().includes("resume pdf")) {
-        window.open("/resume.pdf", "_blank");
-        return;
-      }
-      if (textToSend.toLowerCase().includes("visit algoguru")) {
-        window.open("https://www.algoguru.online/", "_blank");
-        return;
-      }
+      if (!textToSend || streaming) return;
 
       if (remainingQueries === 0) {
         const quotaMsg: Message = {
           id: `quota-${Date.now()}`,
           role: "assistant",
           content:
-            "You've reached your daily limit of 10 questions! 🎯\n\n" +
-            "- Browse his enterprise experience and live projects below.\n" +
-            "- Grab his verified [Résumé PDF](/resume.pdf).\n" +
-            "- Reach out directly at [aritradutta049@gmail.com](mailto:aritradutta049@gmail.com).\n\n" +
-            "⚡ Daily quota resets at midnight UTC.",
+            `You've hit the daily limit of **${dailyLimit} questions** for today! 🎯\n\n` +
+            `- Browse my enterprise experience and live projects in the sections below.\n` +
+            `- Grab my verified [Résumé PDF](/resume.pdf).\n` +
+            `- Email me directly at [aritradutta049@gmail.com](mailto:aritradutta049@gmail.com).\n\n` +
+            `⚡ Daily quota resets at midnight UTC.`,
         };
         setMessages((prev) => [...prev, quotaMsg]);
         return;
       }
 
-      window.clearInterval(typewriterRef.current);
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
       setInput("");
-      setLoading(true);
+      setStreaming(true);
 
       const userMsg: Message = {
         id: `user-${Date.now()}`,
         role: "user",
         content: textToSend,
       };
+      const assistantId = `assistant-${Date.now() + 1}`;
+      const assistantShell: Message = {
+        id: assistantId,
+        role: "assistant",
+        content: "",
+        isStreaming: true,
+      };
 
-      // Build the history we send: prior turns + this new user message.
       const history = [...messagesRef.current, userMsg]
+        .filter((m) => m.content.trim().length > 0)
         .slice(-MAX_HISTORY)
         .map((m) => ({ role: m.role, content: m.content }));
 
-      setMessages((prev) => [...prev, userMsg]);
+      setMessages((prev) => [...prev, userMsg, assistantShell]);
+
+      const visitorTimezone =
+        typeof Intl !== "undefined"
+          ? Intl.DateTimeFormat().resolvedOptions().timeZone
+          : undefined;
 
       try {
         const response = await fetch("/api/chat", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ messages: history }),
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "text/event-stream",
+          },
+          body: JSON.stringify({
+            messages: history,
+            pageContext: {
+              activeSection,
+              visitorTimezone,
+            },
+          }),
+          signal: controller.signal,
         });
+
+        if (response.status === 429) {
+          const data = await response.json();
+          setRemainingQueries(0);
+          if (typeof data?.limit === "number") setDailyLimit(data.limit);
+          const reply =
+            data?.reply ||
+            "Daily question limit reached. Feel free to explore my work below or grab my [Résumé PDF](/resume.pdf).";
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    content: reply,
+                    isStreaming: false,
+                    providerLabel: "Daily Limit",
+                  }
+                : m
+            )
+          );
+          setAnnouncement(toPlainText(reply));
+          setStreaming(false);
+          return;
+        }
 
         if (!response.ok) {
           throw new Error(`Server returned ${response.status}`);
         }
 
-        const data = await response.json();
+        const contentType = response.headers.get("content-type") ?? "";
+        if (contentType.includes("text/event-stream") && response.body) {
+          let streamedText = "";
 
-        if (typeof data.remaining === "number") {
-          setRemainingQueries(data.remaining);
-          try {
-            const today = new Date().toISOString().slice(0, 10);
-            localStorage.setItem("zro_chat_quota", JSON.stringify({ date: today, remaining: data.remaining }));
-          } catch {}
+          await readSseStream(response.body, {
+            onMeta: (meta) => {
+              if (typeof meta.remaining === "number") {
+                setRemainingQueries(meta.remaining);
+              }
+              if (typeof meta.limit === "number") {
+                setDailyLimit(meta.limit);
+              }
+              if (meta.providerLabel) {
+                setLiveProviderLabel(
+                  meta.mode === "live"
+                    ? `${meta.providerLabel} · Live`
+                    : "Real-Time Context"
+                );
+              }
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? {
+                        ...m,
+                        providerLabel: meta.providerLabel,
+                        mode: meta.mode,
+                      }
+                    : m
+                )
+              );
+            },
+            onDelta: (delta) => {
+              streamedText += delta;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? { ...m, content: streamedText, isStreaming: true }
+                    : m
+                )
+              );
+            },
+            onFollowups: (payload) => {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? {
+                        ...m,
+                        followups: payload.followups,
+                        actions: payload.actions,
+                      }
+                    : m
+                )
+              );
+            },
+            onDone: (fullText) => {
+              const resolved = fullText || streamedText;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? { ...m, content: resolved, isStreaming: false }
+                    : m
+                )
+              );
+              setAnnouncement(toPlainText(resolved));
+            },
+            onError: (errMessage) => {
+              throw new Error(errMessage);
+            },
+          });
+
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, isStreaming: false } : m
+            )
+          );
+          setStreaming(false);
+        } else {
+          const data = await response.json();
+          if (typeof data.remaining === "number") {
+            setRemainingQueries(data.remaining);
+          }
+          if (typeof data.limit === "number") {
+            setDailyLimit(data.limit);
+          }
+          const rawReply: string =
+            data.reply ||
+            "Try asking me about my TCS Java microservices work, AlgoGuru, or my core stack.";
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    content: rawReply,
+                    isStreaming: false,
+                    followups: data.followups,
+                    actions: data.actions,
+                    providerLabel: data.providerLabel,
+                    mode: data.mode,
+                  }
+                : m
+            )
+          );
+          setAnnouncement(toPlainText(rawReply));
+          setStreaming(false);
         }
-
-        const rawReply: string =
-          data.reply ||
-          "I'm sorry, I couldn't process that. Try asking about Aritra's experience, projects, or skills.";
-
-        const assistantId = `assistant-${Date.now()}`;
-        setMessages((prev) => [
-          ...prev,
-          { id: assistantId, role: "assistant", content: "", isStreaming: true },
-        ]);
-        setLoading(false);
-        streamAssistantReply(rawReply, assistantId);
       } catch (err) {
+        if ((err as Error)?.name === "AbortError") {
+          setStreaming(false);
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, isStreaming: false } : m
+            )
+          );
+          return;
+        }
         console.error("Chat error:", err);
-        setLoading(false);
+        setStreaming(false);
         const errorCopy =
-          "I hit a momentary connection hiccup. You can still explore Aritra's work in the sections below or grab his [Résumé PDF](/resume.pdf).";
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `err-${Date.now()}`,
-            role: "assistant",
-            content: errorCopy,
-          },
-        ]);
+          "I hit a momentary connection hiccup. You can still browse my work below, grab my [Résumé PDF](/resume.pdf), or email me at [aritradutta049@gmail.com](mailto:aritradutta049@gmail.com).";
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  content: m.content || errorCopy,
+                  isStreaming: false,
+                }
+              : m
+          )
+        );
         setAnnouncement(toPlainText(errorCopy));
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
       }
     },
-    [loading, remainingQueries, streamAssistantReply]
+    [activeSection, dailyLimit, remainingQueries, streaming]
   );
 
   const handleClear = useCallback(() => {
-    window.clearInterval(typewriterRef.current);
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
     setMessages([]);
     setAnnouncement("");
-    setLoading(false);
+    setStreaming(false);
+    try {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      /* ignore */
+    }
   }, []);
 
   const handleCopy = useCallback((id: string, text: string) => {
@@ -545,43 +878,41 @@ export function HeroChatbot() {
     window.setTimeout(() => setCopiedId(null), 2000);
   }, []);
 
-  // Last user query for generating followups
-  const lastUserQuery = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
-  const followups = getFollowups(lastUserQuery);
-
-  // First user turn becomes the visible thread topic for follow-ups.
-  const contextTopic = messages.find((m) => m.role === "user")?.content ?? "";
+  const contextTopic =
+    messages.find((m) => m.role === "user")?.content ?? "";
 
   return (
     <div className="zro-ask relative mx-auto w-full max-w-4xl">
       {/* Topline status row */}
       <div className="zro-ask-topline">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="h-1.5 w-1.5 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.8)] shrink-0" />
           <span className="zro-eyebrow flex items-center gap-2 font-semibold tracking-[0.14em] text-zro-ink text-[0.7rem]">
             ASK MY RÉSUMÉ
           </span>
-          <span className="hidden sm:inline-flex items-center rounded-full border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 font-mono text-[0.6rem] font-medium uppercase tracking-wider text-amber-400">
-            AI Companion
+          <span className="hidden sm:inline-flex items-center rounded-full border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 font-mono text-[0.6rem] font-medium uppercase tracking-wider text-amber-500 dark:text-amber-400">
+            Speaking as Aritra
           </span>
           <span
             className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[0.6rem] font-medium transition-colors ${
               remainingQueries === 0
                 ? "border border-red-500/30 bg-red-500/10 text-red-400"
-                : remainingQueries !== null && remainingQueries <= 3
-                ? "border border-amber-500/30 bg-amber-500/10 text-amber-300"
-                : "border border-emerald-500/25 bg-emerald-500/10 text-emerald-400"
+                : remainingQueries <= 3
+                ? "border border-amber-500/30 bg-amber-500/10 text-amber-500 dark:text-amber-300"
+                : "border border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
             }`}
             title="Daily questions quota (resets at midnight UTC)"
           >
             <span className="h-1 w-1 rounded-full bg-current" />
-            <span>{remainingQueries !== null ? `${remainingQueries}/10 Daily` : "10/10 Daily"}</span>
+            <span>
+              {remainingQueries}/{dailyLimit} Daily
+            </span>
           </span>
         </div>
         <div className="flex items-center gap-2.5">
           <span className="zro-ask-live zro-metric flex items-center gap-1.5 font-mono text-[0.625rem] text-zro-muted">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.8)]" />
-            <span className="hidden sm:inline">GROUNDED IN</span> VERIFIED FACTS
+            <span>{liveProviderLabel.toUpperCase()}</span>
           </span>
           {hasConversation && (
             <button
@@ -603,7 +934,7 @@ export function HeroChatbot() {
           ref={threadRef}
           className="zro-ask-thread"
           role="list"
-          aria-label="Conversation with Aritra's AI assistant"
+          aria-label="Real-time conversation with Aritra"
         >
           {messages.map((m, idx) => {
             const isLastAssistant =
@@ -614,29 +945,18 @@ export function HeroChatbot() {
               <MessageBubble
                 key={m.id}
                 message={m}
-                onCopy={m.role === "assistant" ? (txt) => handleCopy(m.id, txt) : undefined}
+                onCopy={
+                  m.role === "assistant"
+                    ? (txt) => handleCopy(m.id, txt)
+                    : undefined
+                }
                 isCopied={copiedId === m.id}
                 onFollowup={handleQuery}
-                followups={followups}
+                onNavigateHash={handleNavigateHash}
                 isLastAssistant={isLastAssistant}
               />
             );
           })}
-
-          {loading && (
-            <div className="zro-ask-row" data-role="assistant" aria-hidden="true">
-              <span className="zro-ask-avatar" data-role="assistant">
-                <Sparkles className="h-3.5 w-3.5" />
-              </span>
-              <div className="zro-ask-bubble" data-role="assistant">
-                <div className="flex items-center gap-1.5 py-0.5">
-                  <span className="zro-ask-dot" />
-                  <span className="zro-ask-dot [animation-delay:-0.15s]" />
-                  <span className="zro-ask-dot [animation-delay:-0.3s]" />
-                </div>
-              </div>
-            </div>
-          )}
         </div>
       )}
 
@@ -653,7 +973,11 @@ export function HeroChatbot() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            handleQuery(input);
+            if (streaming) {
+              handleStop();
+            } else {
+              handleQuery(input);
+            }
           }}
           className="zro-ask-bar"
         >
@@ -667,36 +991,48 @@ export function HeroChatbot() {
             disabled={remainingQueries === 0}
             placeholder={
               remainingQueries === 0
-                ? "Daily 10-query limit reached · View resume or sections below"
+                ? `Daily ${dailyLimit}-query limit reached · View résumé or sections below`
                 : hasConversation
-                ? "Ask a follow-up question…"
+                ? "Ask me a follow-up question…"
                 : ROTATING_PROMPTS[promptIndex]
             }
-            aria-label="Ask a question about Aritra"
+            aria-label="Ask me a question about my résumé"
             autoComplete="off"
             className={`zro-ask-input ${isFading ? "is-fading" : ""}`}
           />
           <kbd aria-hidden="true" className="zro-ask-kbd">
             Enter ↵
           </kbd>
-          <button
-            type="submit"
-            disabled={loading || !input.trim() || remainingQueries === 0}
-            aria-label="Send question"
-            className="zro-ask-submit"
-          >
-            {loading ? (
-              <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-            ) : (
+          {streaming ? (
+            <button
+              type="button"
+              onClick={handleStop}
+              aria-label="Stop response"
+              title="Stop streaming"
+              className="zro-ask-submit zro-ask-stop"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!input.trim() || remainingQueries === 0}
+              aria-label="Send question"
+              className="zro-ask-submit"
+            >
               <ArrowUp className="h-4 w-4" />
-            )}
-          </button>
+            </button>
+          )}
         </form>
       </div>
 
       {/* Smart Query Pills */}
       <div className="zro-ask-chips-wrap">
-        <div className="zro-ask-chips" role="group" aria-label="Suggested questions">
+        <div
+          className="zro-ask-chips"
+          role="group"
+          aria-label="Suggested questions"
+        >
           {CATEGORIES.map((cat, i) => {
             const Icon = cat.icon;
             return (
@@ -704,7 +1040,7 @@ export function HeroChatbot() {
                 key={cat.id}
                 type="button"
                 onClick={() => handleQuery(cat.query)}
-                disabled={loading}
+                disabled={streaming}
                 style={
                   { "--ask-accent": cat.accent, "--i": i } as CSSProperties
                 }
@@ -714,12 +1050,19 @@ export function HeroChatbot() {
                   className="zro-ask-chip-icon-box"
                   style={{ color: cat.accent }}
                 >
-                  <Icon className="h-3.5 w-3.5 transition-transform duration-200 group-hover:scale-110" aria-hidden="true" />
+                  <Icon
+                    className="h-3.5 w-3.5 transition-transform duration-200 group-hover:scale-110"
+                    aria-hidden="true"
+                  />
                 </span>
                 <span className="zro-ask-chip-text flex items-center gap-1.5 whitespace-nowrap">
-                  <span className="zro-ask-chip-label font-semibold text-zro-ink">{cat.label}</span>
+                  <span className="zro-ask-chip-label font-semibold text-zro-ink">
+                    {cat.label}
+                  </span>
                   <span className="text-zro-faint/40 select-none">·</span>
-                  <span className="zro-ask-chip-hint font-mono text-zro-faint text-[0.6875rem]">{cat.hint}</span>
+                  <span className="zro-ask-chip-hint font-mono text-zro-faint text-[0.6875rem]">
+                    {cat.hint}
+                  </span>
                 </span>
               </button>
             );
@@ -732,7 +1075,7 @@ export function HeroChatbot() {
         role="status"
         aria-live="polite"
         aria-atomic="true"
-        aria-busy={loading}
+        aria-busy={streaming}
         className="sr-only"
       >
         {announcement}
